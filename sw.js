@@ -1,4 +1,4 @@
-const CACHE_NAME = 'bpcl-dashboard-v59';
+const CACHE_NAME = 'bpcl-dashboard-v60';
 const ASSETS = [
   './',
   './index.html',
