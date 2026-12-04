@@ -112,10 +112,10 @@ window.addEventListener('DOMContentLoaded', async () => {
   const syncBtn = document.getElementById('btn-sync-sheet');
   const syncBtnLanding = document.getElementById('btn-sync-sheet-landing');
   if (syncBtn) {
-    syncBtn.addEventListener('click', window.syncGoogleSheet);
+    syncBtn.addEventListener('click', () => window.syncGoogleSheet(false));
   }
   if (syncBtnLanding) {
-    syncBtnLanding.addEventListener('click', window.syncGoogleSheet);
+    syncBtnLanding.addEventListener('click', () => window.syncGoogleSheet(false));
   }
 
   // Bind Google Sheet Link Configuration
@@ -165,12 +165,17 @@ window.addEventListener('DOMContentLoaded', async () => {
     }
   };
 
-  // Auto-sync Google Sheet on startup with local database fallback
-  try {
-    await window.syncGoogleSheet(true); // Try silent auto-sync
-  } catch (err) {
-    console.warn("Auto Google Sheet sync failed on startup, loading from local IndexedDB backup...", err);
-    await restoreLatestFromHistory();
+  // Startup: show the copy saved on this device straight away, then refresh from Google
+  const shownFromCache = await window.loadFromSheetCache();
+  if (shownFromCache) {
+    window.syncGoogleSheet(true).catch(err => console.warn('Background Google Sheet refresh failed; showing the saved copy.', err));
+  } else {
+    try {
+      await window.syncGoogleSheet(true); // first run on this device
+    } catch (err) {
+      console.warn("Auto Google Sheet sync failed on startup, loading from local IndexedDB backup...", err);
+      await restoreLatestFromHistory();
+    }
   }
 });
 
@@ -540,6 +545,11 @@ function recalculateAndRefresh() {
     }
     if (typeof window.renderOutletsStatusTable === 'function') {
       window.renderOutletsStatusTable();
+    }
+
+    // Notify Outlet History (continuous status timeline)
+    if (typeof window.onOutletHistoryDataUpdated === 'function') {
+      window.onOutletHistoryDataUpdated();
     }
 
     if (typeof window.renderNewLogicDashboard === 'function') {
@@ -4032,9 +4042,6 @@ window.renderMonitoringComparison = async function() {
     return;
   }
   
-  // Ensure comparison list is sorted sales area wise, then RO code
-  if (typeof compareBySalesArea === 'function') compareList.sort(compareBySalesArea);
-  
   // Pagination for Monitoring Comparison to prevent mobile browser crash
   const MON_PAGE_SIZE = 40;
   let monPage = window._monPage || 1;
@@ -4280,119 +4287,194 @@ function rowsFingerprint(rows) {
   return str.length + ':' + (h >>> 0).toString(16);
 }
 
+// ---------------------------------------------------------------------------
+// Speed-ups
+//  1. The last downloaded workbook is kept on this device (IndexedDB), so the
+//     app opens instantly with it and refreshes from Google in the background.
+//  2. Before downloading the whole workbook, the tiny "Last Updated" tab is
+//     read on its own; if it has not changed, the big download is skipped.
+// ---------------------------------------------------------------------------
+const SheetCache = {
+  KEY: 'sheet_workbook_cache',
+  async load() {
+    try { if (!DB.db) await DB.open(); return await DB.get('config', this.KEY); } catch (e) { return null; }
+  },
+  async save(buf, fp, stamp) {
+    try { if (!DB.db) await DB.open(); await DB.set('config', this.KEY, { buf, fp, stamp: stamp || null, at: Date.now() }); }
+    catch (e) { console.warn('[SheetCache] not saved', e); }
+  }
+};
+window.SheetCache = SheetCache;
+
+function markSheetLive() {
+  const meta = document.getElementById('file-meta');
+  if (meta && Array.isArray(window.rawDataRows) && rawDataRows.length) meta.textContent = `Loaded: Google Sheet Live Sync (${rawDataRows.length} rows)`;
+}
+
+function sheetIdFromUrl(u) { const m = String(u || '').match(/\/spreadsheets\/d\/([a-zA-Z0-9_-]+)/); return m ? m[1] : null; }
+
+/** Contents of the "Last Updated" tab (a few hundred bytes), or null if not available. */
+async function fetchSheetStamp() {
+  const id = sheetIdFromUrl(resolveSheetExportUrl());
+  if (!id) return null;
+  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const t = ctrl ? setTimeout(() => ctrl.abort(), 8000) : null;
+  try {
+    const url = `https://docs.google.com/spreadsheets/d/${id}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent('Last Updated')}&_=${Date.now()}`;
+    const res = await fetch(url, { cache: 'no-store', signal: ctrl ? ctrl.signal : undefined });
+    if (!res.ok) return null;
+    const txt = (await res.text()).trim();
+    // must really be the Last Updated tab (Google returns the first tab if the name is unknown)
+    return /updated\s*\(iso\)/i.test(txt.split('\n')[0] || '') ? txt : null;
+  } catch (e) { return null; } finally { if (t) clearTimeout(t); }
+}
+
+/** Shared pipeline: workbook bytes → every menu. Used for live sync and for the saved copy. */
+async function processSheetWorkbook(arrayBuffer, fp, ctx) {
+  // Two-stage read: uptime first (fast), tank sheets afterwards in the background
+  let firstReady;
+  const first = new Promise(r => { firstReady = r; });
+  const all = WorkbookReader.read(arrayBuffer, { onStage1: b => firstReady(b) });
+  const book = await Promise.race([first, all]);
+  if (window.TankStock) window.TankStock.markLoading();
+
+  const mapAoa = book.byKind('mapping');
+  if (mapAoa) parseMappingsFromSheet(mapAoa);
+
+  // History archive: only re-import when that tab actually changed
+  const histAoa = book.byKind('history');
+  if (histAoa && histAoa.length > 1) {
+    const last = histAoa[histAoa.length - 1] || [];
+    const sig = histAoa.length + ':' + String(last[0] ?? '') + ':' + String(last[1] ?? '');
+    if (localStorage.getItem('bpcl_hist_sig') !== sig) {
+      try { await importHistoryArchive(histAoa); localStorage.setItem('bpcl_hist_sig', sig); }
+      catch (e) { console.error('HistoryArchive import failed', e); }
+    }
+  }
+
+  const uptimeName = pickUptimeSheet(book);
+  const parsedData = uptimeName ? book.rows[uptimeName] : null;
+  if (!parsedData || parsedData.length < 3) {
+    throw new Error("Invalid sheet structure: the uptime sheet (Sheet 1 / 'Raw Data') has no data.");
+  }
+  parseRawData(parsedData);
+  if (window.DataFreshness) DataFreshness.fromWorkbook(book);
+  recalculateAndRefresh();
+  // shared Day Monitoring remarks load on their own — the screen does not wait for them
+  if (window.loadSharedDayMonitoring) window.loadSharedDayMonitoring(true).catch(() => {});
+
+  window.__sheetSync.fp = fp;
+  window.__sheetSync.at = Date.now();
+
+  all.then(full => {
+    const tank = { latest: full.byKind('tank_latest'), hourly: full.byKind('tank_hourly'), onboarded: full.byKind('tank_onboarded') };
+    window.__sheetSync.tankFound = !!(tank.latest || tank.hourly || tank.onboarded);
+    if (window.TankStock) {
+      window.TankStock.ingestSheets(tank);
+      window.TankStock.markSynced(window.__sheetSync.at, window.__sheetSync.tankFound);
+    }
+  }).catch(err => {
+    console.error('Tank sheets could not be read', err);
+    if (window.TankStock) window.TankStock.markSyncError(err.message);
+  });
+
+  document.getElementById('upload-landing-view').style.display = 'none';
+  document.getElementById('dashboard-active-view').style.display = 'flex';
+  const meta = document.getElementById('file-meta');
+  if (meta) { meta.textContent = `Loaded: Google Sheet${ctx.fromCache ? ' (saved copy, updating…)' : ' Live Sync'} (${rawDataRows.length} rows)`; meta.style.display = 'block'; }
+  const btnSync = document.getElementById('btn-sync-sheet');
+  if (btnSync) btnSync.style.display = 'inline-flex';
+
+  if (ctx.fromCache) return;
+
+  // History snapshot — only when the uptime data changed (reads just the newest record)
+  const now = new Date();
+  const dateStr = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0') + '-' + String(now.getDate()).padStart(2, '0');
+  const timeStr = String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0');
+  if (!DB.db) await DB.open();
+  const dataFp = rowsFingerprint(window.rawDataRows);
+  const latest = DB.getLatestRecord ? await DB.getLatestRecord() : (await DB.getAllRecords())[0];
+  if (!latest || latest.dataFp !== dataFp || latest.date !== dateStr) {
+    const compactRaw = (window.rawDataRows || []).map(r => ({
+      roid: r.roid, outlet_name: r.outlet_name, sales_area: r.sales_area, territory: r.territory, vendor: r.vendor,
+      onb_mpd: r.onb_mpd, onl_mpd: r.onl_mpd, onb_tnk: r.onb_tnk, onl_tnk: r.onl_tnk,
+      status: r.status, ro_online_status: r.ro_online_status, auto_rsp: r.auto_rsp
+    }));
+    await DB.saveRecord({
+      id: now.getTime(), timestamp: now.getTime(), date: dateStr, time: timeStr,
+      filename: "Google_Sheet_Live_Sync.xlsx",
+      metrics: Object.assign({}, window.overallMetrics),
+      rawData: compactRaw, dataFp: dataFp,
+      // sheet's own "last updated" time — Outlet History places the reading there
+      dataAt: (window.DataFreshness && DataFreshness.get().dataAt) || null
+    });
+    // share this reading with every user (Google Drive history)
+    if (window.CloudSync) window.CloudSync.pushRecord({ timestamp: now.getTime(), dataAt: (window.DataFreshness && DataFreshness.get().dataAt) || null, rawData: compactRaw }, 'sync');
+  }
+  const trendOpen = document.getElementById('tab-performance-trend')?.classList.contains('active');
+  if (trendOpen && typeof loadUploadHistory === 'function') await loadUploadHistory();
+}
+
+/** Open instantly from the copy saved on this device. Returns true if shown. */
+window.loadFromSheetCache = async function () {
+  const c = await SheetCache.load();
+  if (!c || !c.buf || !c.buf.byteLength) return false;
+  try {
+    window.__sheetSync.stamp = c.stamp || null;
+    await processSheetWorkbook(c.buf.slice(0), c.fp, { fromCache: true });
+    console.log(`[SheetCache] opened saved copy from ${new Date(c.at).toLocaleString()}`);
+    return true;
+  } catch (e) {
+    console.warn('[SheetCache] saved copy unusable', e);
+    return false;
+  }
+};
+
 window.syncGoogleSheet = async function(silent = false, opts = {}) {
-  // one sync at a time: a second click joins the running one
+  if (typeof silent !== 'boolean') silent = false;        // called straight from a click handler
   if (window.__sheetSync.busy) return window.__sheetSync.busy;
   const run = (async () => {
-    if (!silent) showToast("Fetching the latest data from Google Sheet…", "info");
     const btns = [document.getElementById('btn-sync-sheet'), document.getElementById('tsSyncBtn')].filter(Boolean);
-    btns.forEach(b => b.classList.add('is-syncing'));
+    const haveData = Array.isArray(window.rawDataRows) && window.rawDataRows.length > 0;
     try {
-      const targetUrl = resolveSheetExportUrl();
-      const response = await fetch(targetUrl, { cache: 'no-store' });
+      // 1) Cheap check: has the "Last Updated" tab changed? (background refreshes only;
+      //    a manual Sync click downloads in parallel and never waits on this)
+      const stampP = fetchSheetStamp();
+      const stamp = silent ? await stampP : null;
+      if (silent && !opts.force && haveData && stamp && window.__sheetSync.stamp && stamp === window.__sheetSync.stamp) {
+        window.__sheetSync.at = Date.now();
+        markSheetLive();
+        if (window.DataFreshness) DataFreshness.sheetChecked();
+        if (window.TankStock) window.TankStock.markSynced(window.__sheetSync.at, window.__sheetSync.tankFound);
+        return;
+      }
+
+      if (!silent) showToast("Fetching the latest data from Google Sheet…", "info");
+      btns.forEach(b => b.classList.add('is-syncing'));
+      const response = await fetch(resolveSheetExportUrl(), { cache: 'no-store' });
       if (!response.ok) {
         throw new Error(`Failed to fetch Google Sheet (${response.status}). Please make sure you published to web, or shared as "Anyone with the link can view".`);
       }
       const arrayBuffer = await response.arrayBuffer();
+      const stampNow = silent ? stamp : await stampP;
 
-      // Unchanged sheet → nothing to do (keeps auto-refresh cheap)
+      // 2) Unchanged workbook → nothing to re-process
       const fp = WorkbookReader.fingerprint(arrayBuffer);
-      const haveData = Array.isArray(window.rawDataRows) && window.rawDataRows.length > 0;
       if (!opts.force && fp === window.__sheetSync.fp && haveData) {
         window.__sheetSync.at = Date.now();
+        window.__sheetSync.stamp = stampNow || window.__sheetSync.stamp;
+        markSheetLive();
         if (window.DataFreshness) DataFreshness.sheetChecked();
         if (window.TankStock) window.TankStock.markSynced(window.__sheetSync.at, window.__sheetSync.tankFound);
+        if (stampNow) SheetCache.load().then(c => { if (c && c.fp === fp && c.stamp !== stampNow) SheetCache.save(c.buf, fp, stampNow); });
         if (!silent) showToast('Already up to date — no changes in the Google Sheet since the last sync.', 'success');
         return;
       }
 
-      // Two-stage read: uptime first (fast), tank sheets afterwards in the background
-      let firstReady;
-      const first = new Promise(r => { firstReady = r; });
-      const all = WorkbookReader.read(arrayBuffer, { onStage1: b => firstReady(b) });
-      const book = await Promise.race([first, all]);
-      if (window.TankStock) window.TankStock.markLoading();
-
-      // TE/SO mapping sheet
-      const mapAoa = book.byKind('mapping');
-      if (mapAoa) parseMappingsFromSheet(mapAoa);
-
-      // History archive (only adds snapshots this device does not have yet)
-      const histAoa = book.byKind('history');
-      if (histAoa) { try { await importHistoryArchive(histAoa); } catch (e) { console.error('HistoryArchive import failed', e); } }
-
-      // Uptime monitoring sheet
-      const uptimeName = pickUptimeSheet(book);
-      const parsedData = uptimeName ? book.rows[uptimeName] : null;
-      if (!parsedData || parsedData.length < 3) {
-        throw new Error("Invalid sheet structure: the uptime sheet (Sheet 1 / 'Raw Data') has no data.");
-      }
-      parseRawData(parsedData);
-      if (window.DataFreshness) DataFreshness.fromWorkbook(book);
-      recalculateAndRefresh();
-      await window.loadSharedDayMonitoring(true);
-
-      window.__sheetSync.fp = fp;
-      window.__sheetSync.at = Date.now();
-
-      // Tank stock sheets (same workbook) arrive when the background read finishes
-      all.then(full => {
-        const tank = {
-          latest: full.byKind('tank_latest'),
-          hourly: full.byKind('tank_hourly'),
-          onboarded: full.byKind('tank_onboarded')
-        };
-        window.__sheetSync.tankFound = !!(tank.latest || tank.hourly || tank.onboarded);
-        if (window.TankStock) {
-          window.TankStock.ingestSheets(tank);
-          window.TankStock.markSynced(window.__sheetSync.at, window.__sheetSync.tankFound);
-        }
-      }).catch(err => {
-        console.error('Tank sheets could not be read', err);
-        if (window.TankStock) window.TankStock.markSyncError(err.message);
-      });
-
-      // History snapshot — only when the uptime data changed, and without the workbook copy
-      const now = new Date();
-      const dateStr = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0') + '-' + String(now.getDate()).padStart(2, '0');
-      const timeStr = String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0');
-      if (!DB.db) await DB.open();
-      const dataFp = rowsFingerprint(window.rawDataRows);
-      const latest = (await DB.getAllRecords())[0];
-      if (!latest || latest.dataFp !== dataFp || latest.date !== dateStr) {
-        // Compact rawData to keep only essential fields to prevent mobile IndexedDB quota crash
-        const compactRaw = (window.rawDataRows || []).map(r => ({
-          roid: r.roid,
-          outlet_name: r.outlet_name,
-          sales_area: r.sales_area,
-          territory: r.territory,
-          vendor: r.vendor,
-          onb_mpd: r.onb_mpd,
-          onl_mpd: r.onl_mpd,
-          onb_tnk: r.onb_tnk,
-          onl_tnk: r.onl_tnk,
-          status: r.status,
-          ro_online_status: r.ro_online_status
-        }));
-        await DB.saveRecord({
-          id: now.getTime(), timestamp: now.getTime(), date: dateStr, time: timeStr,
-          filename: "Google_Sheet_Live_Sync.xlsx",
-          metrics: Object.assign({}, window.overallMetrics),
-          rawData: compactRaw,
-          dataFp: dataFp
-        });
-      }
-
-      // Refresh the trend table only when it is on screen
-      const trendOpen = document.getElementById('tab-performance-trend')?.classList.contains('active');
-      if (trendOpen && typeof loadUploadHistory === 'function') await loadUploadHistory();
-
-      document.getElementById('upload-landing-view').style.display = 'none';
-      document.getElementById('dashboard-active-view').style.display = 'flex';
-      const meta = document.getElementById('file-meta');
-      if (meta) { meta.textContent = `Loaded: Google Sheet Live Sync (${rawDataRows.length} rows)`; meta.style.display = 'block'; }
-      const btnSync = document.getElementById('btn-sync-sheet');
-      if (btnSync) btnSync.style.display = 'inline-flex';
+      // 3) Keep a copy on this device for instant start next time (the reader consumes the original)
+      SheetCache.save(arrayBuffer.slice(0), fp, stampNow);
+      window.__sheetSync.stamp = stampNow;
+      await processSheetWorkbook(arrayBuffer, fp, { fromCache: false });
 
       if (!silent) {
         const tankMsg = window.__sheetSync.tankFound ? ' + tank stock' : '';

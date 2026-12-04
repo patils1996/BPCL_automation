@@ -62,6 +62,96 @@
     return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }
 
+  function formatStockDateTime(dateVal, timeVal) {
+    let dateStr = '';
+    let timeStr = '';
+
+    // 1. Process dateVal
+    if (dateVal instanceof Date && !isNaN(dateVal.getTime())) {
+      const y = dateVal.getFullYear();
+      const m = String(dateVal.getMonth() + 1).padStart(2, '0');
+      const d = String(dateVal.getDate()).padStart(2, '0');
+      dateStr = `${y}-${m}-${d}`;
+      if (!timeVal && (dateVal.getHours() !== 0 || dateVal.getMinutes() !== 0 || dateVal.getSeconds() !== 0)) {
+        const h = dateVal.getHours();
+        const mins = String(dateVal.getMinutes()).padStart(2, '0');
+        const ap = h >= 12 ? 'PM' : 'AM';
+        const h12 = h % 12 || 12;
+        timeStr = `${String(h12).padStart(2, '0')}:${mins} ${ap}`;
+      }
+    } else if (typeof dateVal === 'number' && dateVal > 20000 && dateVal < 80000) {
+      const base = new Date(Date.UTC(1899, 11, 30));
+      const dt = new Date(base.getTime() + Math.floor(dateVal) * 86400000);
+      const y = dt.getUTCFullYear();
+      const m = String(dt.getUTCMonth() + 1).padStart(2, '0');
+      const d = String(dt.getUTCDate()).padStart(2, '0');
+      dateStr = `${y}-${m}-${d}`;
+      const frac = dateVal - Math.floor(dateVal);
+      if (!timeVal && frac > 0.0001) {
+        const totalSec = Math.round(frac * 86400);
+        const h = Math.floor(totalSec / 3600) % 24;
+        const mins = String(Math.floor((totalSec % 3600) / 60)).padStart(2, '0');
+        const ap = h >= 12 ? 'PM' : 'AM';
+        const h12 = h % 12 || 12;
+        timeStr = `${String(h12).padStart(2, '0')}:${mins} ${ap}`;
+      }
+    } else if (typeof dateVal === 'string' && dateVal.trim()) {
+      const rawD = dateVal.trim();
+      if (/^\d{5}(\.\d+)?$/.test(rawD)) {
+        const numD = parseFloat(rawD);
+        if (numD > 20000 && numD < 80000) return formatStockDateTime(numD, timeVal);
+      }
+      if (rawD.includes('T') || (rawD.includes(' ') && /[\d:-]/.test(rawD))) {
+        const parsed = new Date(rawD);
+        if (!isNaN(parsed.getTime())) return formatStockDateTime(parsed, timeVal);
+      }
+      dateStr = rawD;
+    }
+
+    // 2. Process timeVal
+    if (timeVal instanceof Date && !isNaN(timeVal.getTime())) {
+      const h = timeVal.getHours();
+      const mins = String(timeVal.getMinutes()).padStart(2, '0');
+      const ap = h >= 12 ? 'PM' : 'AM';
+      const h12 = h % 12 || 12;
+      timeStr = `${String(h12).padStart(2, '0')}:${mins} ${ap}`;
+    } else if (typeof timeVal === 'number' && timeVal >= 0 && timeVal < 1) {
+      const totalSec = Math.round(timeVal * 86400);
+      const h = Math.floor(totalSec / 3600) % 24;
+      const mins = String(Math.floor((totalSec % 3600) / 60)).padStart(2, '0');
+      const ap = h >= 12 ? 'PM' : 'AM';
+      const h12 = h % 12 || 12;
+      timeStr = `${String(h12).padStart(2, '0')}:${mins} ${ap}`;
+    } else if (typeof timeVal === 'string' && timeVal.trim()) {
+      const rawT = timeVal.trim();
+      if (/^0\.\d+$/.test(rawT)) {
+        const numT = parseFloat(rawT);
+        if (numT >= 0 && numT < 1) {
+          const totalSec = Math.round(numT * 86400);
+          const h = Math.floor(totalSec / 3600) % 24;
+          const mins = String(Math.floor((totalSec % 3600) / 60)).padStart(2, '0');
+          const ap = h >= 12 ? 'PM' : 'AM';
+          const h12 = h % 12 || 12;
+          timeStr = `${String(h12).padStart(2, '0')}:${mins} ${ap}`;
+        }
+      } else {
+        const m = rawT.match(/^(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)?$/i);
+        if (m) {
+          let h = parseInt(m[1], 10);
+          const mins = m[2];
+          const ap = m[3] ? m[3].toUpperCase() : (h >= 12 ? 'PM' : 'AM');
+          const h12 = m[3] ? h : (h % 12 || 12);
+          timeStr = `${String(h12).padStart(2, '0')}:${mins} ${ap}`;
+        } else {
+          timeStr = rawT;
+        }
+      }
+    }
+
+    if (dateStr && timeStr) return `${dateStr} ${timeStr}`;
+    return dateStr || timeStr || '—';
+  }
+
   // ---- IndexedDB Persistence for DirectoryHandle ----
   function getStoredFolderHandle() {
     return new Promise(resolve => {
@@ -395,15 +485,7 @@
         x.online++;
       }
     });
-    return [...m.values()].sort((a, b) => {
-      const aa = String(a.area || '').trim(), ba = String(b.area || '').trim();
-      const ua = !aa || aa === 'Unmapped', ub = !ba || ba === 'Unmapped';
-      if (ua !== ub) return ua ? 1 : -1;
-      const c = aa.localeCompare(ba, 'en', { sensitivity: 'base' });
-      if (c) return c;
-      const ra = parseInt(String(a.id || '').replace(/\D/g, ''), 10) || 0, rb = parseInt(String(b.id || '').replace(/\D/g, ''), 10) || 0;
-      return ra - rb || String(a.name || '').localeCompare(String(b.name || ''));
-    });
+    return [...m.values()].sort((a, b) => a.name.localeCompare(b.name));
   }
 
   function fillTerritoryFilter() {
@@ -457,24 +539,12 @@
     });
   }
 
-  let currentKpiRows = [];
-  let kpiModalState = {
-    type: 'outlets',
-    title: '',
-    subtitle: '',
-    badgeClass: 'badge-navy',
-    headers: [],
-    items: [],
-    filteredItems: [],
-    searchQuery: '',
-    page: 1,
-    pageSize: 50
-  };
+  let kpiRows = [];   // outlets behind the KPI cards (current filter selection)
 
   function updateKPIs(rows) {
-    currentKpiRows = rows || [];
     const kpisEl = $('kpis');
     if (!kpisEl) return;
+    kpiRows = rows;
     let totalT = 0, on = 0, off = 0, latestCount = 0;
     rows.forEach(r => {
       totalT += r.tanks.length;
@@ -487,443 +557,25 @@
     const isFiltered = rows.length !== allRO.length;
 
     kpisEl.innerHTML = [
-      ['Retail Outlets', rows.length, isFiltered ? `${rows.length.toLocaleString()} in selection` : 'Unique RO IDs', 'navy', null, 'outlets'],
-      ['Onboarded Tanks', totalT, isFiltered ? `${totalT.toLocaleString()} in selection` : 'Tank records', 'blue', null, 'tanks'],
-      ['Online Tanks', on, totalT ? `${onPct.toFixed(1)}% online` : 'Status marked Online', 'green', onPct, 'online'],
-      ['Offline Tanks', off, totalT ? `${offPct.toFixed(1)}% offline` : 'Status marked Offline', 'red', null, 'offline'],
-      ['Latest Stock Records', latestCount, isFiltered ? `${latestCount.toLocaleString()} in selection` : 'Product-level records', 'yellow', null, 'records']
-    ].map(([label, val, sub, tone, bar, type]) => `
-      <div class="kpi ts-tone-${tone}" onclick="window.openTankKpiModal && window.openTankKpiModal('${type}')" role="button" tabindex="0" title="Click to view ${label} details & download data">
-        <div class="klabel">${label} <span class="ts-kpi-ext-icon" aria-hidden="true">&#x2197;</span></div>
+      ['outlets', 'Retail Outlets', rows.length, isFiltered ? `${rows.length.toLocaleString()} in selection` : 'Unique RO IDs', 'navy', null],
+      ['tanks', 'Onboarded Tanks', totalT, isFiltered ? `${totalT.toLocaleString()} in selection` : 'Tank records', 'blue', null],
+      ['online', 'Online Tanks', on, totalT ? `${onPct.toFixed(1)}% online` : 'Status marked Online', 'green', onPct],
+      ['offline', 'Offline Tanks', off, totalT ? `${offPct.toFixed(1)}% offline` : 'Status marked Offline', 'red', null],
+      ['latest', 'Latest Stock Records', latestCount, isFiltered ? `${latestCount.toLocaleString()} in selection` : 'Product-level records', 'yellow', null]
+    ].map(([id, label, val, sub, tone, bar]) => `
+      <button type="button" class="kpi ts-tone-${tone} ts-kpi-btn" data-ts-kpi="${id}" aria-label="${label}: ${Number(val || 0).toLocaleString('en-IN')} — show list">
+        <div class="klabel">${label}<span class="ts-kpi-open" aria-hidden="true">View list ›</span></div>
         <div class="value">${Number(val || 0).toLocaleString('en-IN')}</div>
         ${sub ? `<div class="sub">${sub}</div>` : ''}
         ${bar != null ? `<div class="ts-kbar"><span style="width:${Math.max(0, Math.min(100, bar)).toFixed(1)}%"></span></div>` : ''}
-        <div class="ts-kpi-hint">View details &amp; download &rarr;</div>
-      </div>
+      </button>
     `).join('');
-  }
-
-  function getExportDateStr() {
-    const d = new Date();
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${y}-${m}-${day}`;
-  }
-
-  function downloadCsvBlob(headers, rows, filename) {
-    const escapeCsv = v => {
-      let s = v == null ? '' : String(v);
-      if (/[",\n\r]/.test(s)) s = '"' + s.replace(/"/g, '""') + '"';
-      return s;
-    };
-    const lines = [headers.map(escapeCsv).join(',')];
-    rows.forEach(r => lines.push(r.map(escapeCsv).join(',')));
-    const blob = new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    setTimeout(() => { document.body.removeChild(a); URL.revokeObjectURL(url); }, 500);
-  }
-
-  function downloadXlsxWorkbook(headers, rows, sheetName, filename) {
-    if (typeof XLSX === 'undefined') {
-      return downloadCsvBlob(headers, rows, filename.replace(/\.xlsx$/i, '.csv'));
-    }
-    const aoa = [headers, ...rows];
-    const ws = XLSX.utils.aoa_to_sheet(aoa);
-    ws['!cols'] = headers.map((h, i) => {
-      let max = h.length;
-      for (let r = 0; r < Math.min(rows.length, 250); r++) {
-        const v = String(rows[r][i] || '');
-        if (v.length > max) max = v.length;
-      }
-      return { wch: Math.min(Math.max(max + 2, 10), 45) };
-    });
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, sheetName.slice(0, 31));
-    XLSX.writeFile(wb, filename);
-  }
-
-  function ensureKpiModalDOM() {
-    if ($('tank-kpi-modal')) return;
-    const div = document.createElement('div');
-    div.id = 'tank-kpi-modal';
-    div.className = 'ts-modal-overlay';
-    div.style.display = 'none';
-    div.setAttribute('role', 'dialog');
-    div.setAttribute('aria-modal', 'true');
-    div.setAttribute('aria-labelledby', 'ts-modal-title');
-    div.innerHTML = `
-      <div class="ts-modal-container">
-        <div class="ts-modal-header">
-          <div class="ts-modal-header-left">
-            <div class="ts-modal-icon-badge" id="ts-modal-badge-icon"></div>
-            <div>
-              <h3 id="ts-modal-title" class="ts-modal-title">Details</h3>
-              <div id="ts-modal-subtitle" class="ts-modal-subtitle"></div>
-            </div>
-          </div>
-          <div class="ts-modal-actions">
-            <button type="button" class="ts-btn-export ts-btn-csv" id="ts-modal-download-csv" title="Download data as CSV file (Excel compatible)">
-              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="16" y2="17"/></svg>
-              <span>Download CSV</span>
-            </button>
-            <button type="button" class="ts-btn-export ts-btn-xlsx" id="ts-modal-download-xlsx" title="Download data as Excel (.xlsx) file">
-              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M8 13l3 4m0-4l-3 4"/><path d="M14 13l3 4m0-4l-3 4"/></svg>
-              <span>Excel (XLSX)</span>
-            </button>
-            <button type="button" class="ts-modal-close" id="ts-modal-close-btn" aria-label="Close dialog">&times;</button>
-          </div>
-        </div>
-        <div class="ts-modal-toolbar">
-          <div class="ts-modal-search-wrap">
-            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
-            <input type="text" id="ts-modal-search" placeholder="Search by ROID, outlet name, product, sales area..." autocomplete="off">
-            <button type="button" id="ts-modal-search-clear" class="ts-modal-search-clear" style="display:none;" title="Clear search">&times;</button>
-          </div>
-          <div id="ts-modal-record-count" class="ts-modal-record-count"></div>
-        </div>
-        <div class="ts-modal-body">
-          <table class="ts-modal-table" id="ts-modal-table">
-            <thead id="ts-modal-thead"></thead>
-            <tbody id="ts-modal-tbody"></tbody>
-          </table>
-        </div>
-        <div class="ts-modal-footer">
-          <div id="ts-modal-page-info" class="ts-modal-page-info"></div>
-          <div class="ts-modal-pagination-btns">
-            <button type="button" class="btn" id="ts-modal-prev-btn">&laquo; Previous</button>
-            <button type="button" class="btn" id="ts-modal-next-btn">Next &raquo;</button>
-          </div>
-        </div>
-      </div>
-    `;
-    document.body.appendChild(div);
-
-    // Bind listeners
-    const modal = div;
-    $('ts-modal-close-btn')?.addEventListener('click', closeTankKpiModal);
-    modal.addEventListener('click', e => {
-      if (e.target === modal) closeTankKpiModal();
-    });
-    document.addEventListener('keydown', e => {
-      if (e.key === 'Escape' && modal.style.display !== 'none') closeTankKpiModal();
-    });
-
-    const sInput = $('ts-modal-search');
-    const sClear = $('ts-modal-search-clear');
-    if (sInput) {
-      sInput.addEventListener('input', () => {
-        kpiModalState.searchQuery = (sInput.value || '').trim().toLowerCase();
-        if (sClear) sClear.style.display = kpiModalState.searchQuery ? 'block' : 'none';
-        applyKpiModalFilter();
+    if (!kpisEl.dataset.tsKpiBound) {
+      kpisEl.dataset.tsKpiBound = '1';
+      kpisEl.addEventListener('click', e => {
+        const b = e.target.closest('[data-ts-kpi]');
+        if (b) openKpiList(b.dataset.tsKpi);
       });
-    }
-    if (sClear) {
-      sClear.addEventListener('click', () => {
-        if (sInput) { sInput.value = ''; sInput.focus(); }
-        sClear.style.display = 'none';
-        kpiModalState.searchQuery = '';
-        applyKpiModalFilter();
-      });
-    }
-
-    $('ts-modal-prev-btn')?.addEventListener('click', () => {
-      if (kpiModalState.page > 1) {
-        kpiModalState.page--;
-        renderKpiModalTable();
-      }
-    });
-    $('ts-modal-next-btn')?.addEventListener('click', () => {
-      const maxPages = Math.max(1, Math.ceil(kpiModalState.filteredItems.length / kpiModalState.pageSize));
-      if (kpiModalState.page < maxPages) {
-        kpiModalState.page++;
-        renderKpiModalTable();
-      }
-    });
-
-    $('ts-modal-download-csv')?.addEventListener('click', () => exportTankKpiData('csv'));
-    $('ts-modal-download-xlsx')?.addEventListener('click', () => exportTankKpiData('xlsx'));
-  }
-
-  function applyKpiModalFilter() {
-    const q = kpiModalState.searchQuery;
-    if (!q) {
-      kpiModalState.filteredItems = kpiModalState.items.slice();
-    } else {
-      kpiModalState.filteredItems = kpiModalState.items.filter(it => it.searchStr.includes(q));
-    }
-    kpiModalState.page = 1;
-    renderKpiModalTable();
-  }
-
-  function renderKpiModalTable() {
-    const thead = $('ts-modal-thead');
-    const tbody = $('ts-modal-tbody');
-    const countEl = $('ts-modal-record-count');
-    const pageInfoEl = $('ts-modal-page-info');
-    const prevBtn = $('ts-modal-prev-btn');
-    const nextBtn = $('ts-modal-next-btn');
-    if (!thead || !tbody) return;
-
-    thead.innerHTML = '<tr>' + kpiModalState.headers.map(h => `<th>${esc(h)}</th>`).join('') + '</tr>';
-
-    const total = kpiModalState.filteredItems.length;
-    const totalPages = Math.max(1, Math.ceil(total / kpiModalState.pageSize));
-    if (kpiModalState.page > totalPages) kpiModalState.page = 1;
-    const startIdx = (kpiModalState.page - 1) * kpiModalState.pageSize;
-    const paged = kpiModalState.filteredItems.slice(startIdx, startIdx + kpiModalState.pageSize);
-
-    if (paged.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="${kpiModalState.headers.length}" style="text-align:center; padding:3rem 1rem; color:var(--muted); font-size:13px;">No matching records found.</td></tr>`;
-    } else {
-      tbody.innerHTML = paged.map(it => '<tr>' + it.html.map(c => `<td>${c}</td>`).join('') + '</tr>').join('');
-    }
-
-    if (countEl) {
-      const isFiltered = total !== kpiModalState.items.length;
-      countEl.textContent = `Showing ${total ? startIdx + 1 : 0}–${Math.min(startIdx + kpiModalState.pageSize, total)} of ${total.toLocaleString('en-IN')} records${isFiltered ? ` (filtered from ${kpiModalState.items.length.toLocaleString('en-IN')})` : ''}`;
-    }
-
-    if (pageInfoEl) {
-      pageInfoEl.textContent = `Page ${totalPages ? kpiModalState.page : 0} of ${totalPages} (${kpiModalState.pageSize} per page)`;
-    }
-
-    if (prevBtn) prevBtn.disabled = kpiModalState.page <= 1;
-    if (nextBtn) nextBtn.disabled = kpiModalState.page >= totalPages;
-  }
-
-  window.openTankKpiModal = function(type) {
-    ensureKpiModalDOM();
-    const rows = (currentKpiRows && currentKpiRows.length) ? currentKpiRows : (allRO || []);
-    let title = '', subtitle = '', badgeClass = 'badge-navy', badgeIcon = '';
-    let headers = [], items = [];
-
-    const SVG_STORE = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M3 22h12"></path><path d="M4 9h10"></path><path d="M4 22V4a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v18"></path><path d="M14 13h2a2 2 0 0 1 2 2v2a2 2 0 0 0 2 2a2 2 0 0 0 2-2V9.83a2 2 0 0 0-.59-1.42L18 5"></path></svg>';
-    const SVG_TANK = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="3" y="3" width="18" height="18" rx="4"></rect><path d="M3 9h18"></path><path d="M9 21V9"></path></svg>';
-    const SVG_ONLINE = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path><polyline points="22 4 12 14.01 9 11.01"></polyline></svg>';
-    const SVG_OFFLINE = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>';
-    const SVG_RECORDS = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>';
-
-    if (type === 'outlets') {
-      title = 'Retail Outlets Summary';
-      subtitle = `${rows.length.toLocaleString('en-IN')} retail outlets in current selection`;
-      badgeClass = 'badge-navy';
-      badgeIcon = SVG_STORE;
-      headers = ["RO ID", "Retail Outlet", "Territory", "Sales Area", "RA Vendor", "State", "EBMS Stock (KL)", "HSD Stock (KL)", "Total Stock (KL)", "Tanks (Onl/Tot)", "Status", "Low Stock (≤10%)"];
-
-      rows.forEach(r => {
-        let st = r.offline === 0 && r.online > 0 ? 'ONLINE' : (r.online === 0 ? 'OFFLINE' : 'PARTIAL');
-        let isLow = isLowStockSite(r);
-        items.push({
-          raw: [
-            r.id,
-            r.name,
-            r.territory || '—',
-            r.area || '—',
-            r.vendor || '—',
-            r.state || '—',
-            fmt(r.ebms, 2),
-            fmt(r.hsd, 2),
-            fmt(r.total, 2),
-            `${r.online}/${r.tanks.length}`,
-            st === 'ONLINE' ? 'Online' : st === 'OFFLINE' ? 'Offline' : 'Partial',
-            isLow ? 'Low Stock (≤10%)' : 'Normal'
-          ],
-          html: [
-            `<a href="javascript:void(0)" onclick="closeTankKpiModal(); openRO('${esc(r.id)}')" style="font-weight:700; color:var(--blue); text-decoration:none;" title="Click to view outlet tank details">${esc(r.id)}</a>`,
-            `<span style="font-weight:600;">${esc(r.name)}</span>`,
-            esc(r.territory || '—'),
-            esc(r.area || '—'),
-            esc(r.vendor || '—'),
-            esc(r.state || '—'),
-            `<span class="product-ebms" style="font-weight:700;">${fmt(r.ebms, 2)}</span>`,
-            `<span class="product-hsd" style="font-weight:700;">${fmt(r.hsd, 2)}</span>`,
-            `<b>${fmt(r.total, 2)}</b>`,
-            `<span class="ts-tanks">${r.online}/${r.tanks.length}</span>`,
-            `<span class="pill ${st === 'OFFLINE' ? 'off' : st === 'ONLINE' ? '' : 'partial'}">${st === 'ONLINE' ? 'Online' : st === 'OFFLINE' ? 'Offline' : 'Partial'}</span>`,
-            isLow ? `<span class="pill off" title="Stock is 10% or below">Low Stock</span>` : `<span class="pill" style="background:#f1f5f9;color:#64748b;">Normal</span>`
-          ],
-          searchStr: `${r.id} ${r.name} ${r.territory} ${r.area} ${r.vendor} ${r.state}`.toLowerCase()
-        });
-      });
-    } else if (type === 'tanks' || type === 'online' || type === 'offline') {
-      const isOnlineOnly = type === 'online';
-      const isOfflineOnly = type === 'offline';
-      title = isOnlineOnly ? 'Online Tanks Details' : isOfflineOnly ? 'Offline Tanks Details' : 'Onboarded Tanks Details';
-      badgeClass = isOnlineOnly ? 'badge-green' : isOfflineOnly ? 'badge-red' : 'badge-blue';
-      badgeIcon = isOnlineOnly ? SVG_ONLINE : isOfflineOnly ? SVG_OFFLINE : SVG_TANK;
-      headers = ["RO ID", "Retail Outlet", "Territory", "Sales Area", "RA Vendor", "Tank ID", "Product", "Capacity (KL)", "Status", "Tank Uptime"];
-
-      rows.forEach(r => {
-        r.tanks.forEach(t => {
-          let stKey = key(t.Status || 'ONLINE');
-          let isOnline = stKey === 'ONLINE';
-          if (isOnlineOnly && !isOnline) return;
-          if (isOfflineOnly && isOnline) return;
-
-          let tid = String(t._tank || t['Local tank id'] || t['Tank ID'] || '—').trim().replace(/\.0+$/, '');
-          let p = t.Product_Name || t['Product Name'] || t._product || '—';
-          let cap = num(t['On-Boarded Tankage (KL)'] ?? t['On-boarded Tankage'] ?? t.Tankage);
-          let capStr = cap != null ? fmt(cap, 2) : '—';
-          let upRaw = t['Uptime_tank(%)'] ?? t['Tank_online(%)'] ?? t['Uptime(%)'] ?? t.Uptime;
-          let upStr = '—';
-          if (typeof upRaw === 'number') {
-            upStr = (upRaw <= 1 ? (upRaw * 100).toFixed(1) : upRaw.toFixed(1)) + '%';
-          } else if (upRaw !== null && upRaw !== undefined && String(upRaw).trim() !== '') {
-            let upNum = num(upRaw);
-            if (upNum != null) upStr = (upNum <= 1 ? (upNum * 100).toFixed(1) : upNum.toFixed(1)) + '%';
-            else upStr = String(upRaw).trim();
-          }
-
-          items.push({
-            raw: [
-              r.id,
-              r.name,
-              r.territory || '—',
-              r.area || '—',
-              r.vendor || '—',
-              tid,
-              p,
-              capStr,
-              isOnline ? 'Online' : 'Offline',
-              upStr
-            ],
-            html: [
-              `<a href="javascript:void(0)" onclick="closeTankKpiModal(); openRO('${esc(r.id)}')" style="font-weight:700; color:var(--blue); text-decoration:none;" title="Click to view outlet tank details">${esc(r.id)}</a>`,
-              `<span style="font-weight:600;">${esc(r.name)}</span>`,
-              esc(r.territory || '—'),
-              esc(r.area || '—'),
-              esc(r.vendor || '—'),
-              `<b>${esc(tid)}</b>`,
-              `<span class="${key(p).includes('ebms') ? 'product-ebms' : key(p).includes('hsd') ? 'product-hsd' : ''}">${esc(p)}</span>`,
-              capStr,
-              `<span class="pill ${isOnline ? '' : 'off'}">${isOnline ? 'Online' : 'Offline'}</span>`,
-              upStr
-            ],
-            searchStr: `${r.id} ${r.name} ${r.territory} ${r.area} ${r.vendor} ${tid} ${p}`.toLowerCase()
-          });
-        });
-      });
-
-      subtitle = `${items.length.toLocaleString('en-IN')} ${isOnlineOnly ? 'online' : isOfflineOnly ? 'offline' : 'onboarded'} tanks across ${rows.length.toLocaleString('en-IN')} outlets`;
-    } else if (type === 'records') {
-      title = 'Latest Stock Records Details';
-      badgeClass = 'badge-yellow';
-      badgeIcon = SVG_RECORDS;
-      headers = ["RO ID", "Retail Outlet", "Territory", "Sales Area", "RA Vendor", "Product", "Stock (KL)", "Capacity (KL)", "Stock %", "Ullage (KL)", "Updated At"];
-
-      rows.forEach(r => {
-        (r.latest || []).forEach(rec => {
-          let p = rec['Product Name'] || rec._product || '—';
-          let stk = num(rec.Stock);
-          let cap = num(rec['On-boarded Tankage'] ?? rec['On-Boarded Tankage'] ?? rec['On-Boarded Tankage (KL)']);
-          let sPct = num(rec['Stock %'] ?? rec.Stock_Pct);
-          if (sPct == null && cap && stk != null) sPct = (stk / cap) * 100;
-          else if (sPct != null && sPct <= 1.0 && sPct > 0) sPct *= 100;
-
-          let ull = num(rec.Ullage);
-          if (ull == null && cap != null && stk != null) ull = Math.max(0, cap - stk);
-
-          let updated = rec.Date || rec.Time || rec['Table_updated_at'] || 'Hourly stock';
-          let isLow = sPct != null && sPct <= 10.0;
-
-          items.push({
-            raw: [
-              r.id,
-              r.name,
-              r.territory || '—',
-              r.area || '—',
-              r.vendor || '—',
-              p,
-              stk != null ? fmt(stk, 2) : '—',
-              cap != null ? fmt(cap, 2) : '—',
-              sPct != null ? sPct.toFixed(1) + '%' : '—',
-              ull != null ? fmt(ull, 2) : '—',
-              updated
-            ],
-            html: [
-              `<a href="javascript:void(0)" onclick="closeTankKpiModal(); openRO('${esc(r.id)}')" style="font-weight:700; color:var(--blue); text-decoration:none;" title="Click to view outlet tank details">${esc(r.id)}</a>`,
-              `<span style="font-weight:600;">${esc(r.name)}</span>`,
-              esc(r.territory || '—'),
-              esc(r.area || '—'),
-              esc(r.vendor || '—'),
-              `<span class="${key(p).includes('ebms') ? 'product-ebms' : key(p).includes('hsd') ? 'product-hsd' : ''}">${esc(p)}</span>`,
-              `<b>${stk != null ? fmt(stk, 2) : '—'}</b>`,
-              cap != null ? fmt(cap, 2) : '—',
-              `<span style="font-weight:700; color:${isLow ? 'var(--red)' : 'inherit'};">${sPct != null ? sPct.toFixed(1) + '%' : '—'}${isLow ? ' ⚠️' : ''}</span>`,
-              ull != null ? fmt(ull, 2) : '—',
-              esc(updated)
-            ],
-            searchStr: `${r.id} ${r.name} ${r.territory} ${r.area} ${r.vendor} ${p} ${updated}`.toLowerCase()
-          });
-        });
-      });
-
-      subtitle = `${items.length.toLocaleString('en-IN')} product stock records across ${rows.length.toLocaleString('en-IN')} outlets`;
-    }
-
-    kpiModalState.type = type;
-    kpiModalState.title = title;
-    kpiModalState.subtitle = subtitle;
-    kpiModalState.badgeClass = badgeClass;
-    kpiModalState.headers = headers;
-    kpiModalState.items = items;
-    kpiModalState.filteredItems = items.slice();
-    kpiModalState.searchQuery = '';
-    kpiModalState.page = 1;
-
-    // Update Modal Header
-    if ($('ts-modal-title')) $('ts-modal-title').textContent = title;
-    if ($('ts-modal-subtitle')) $('ts-modal-subtitle').textContent = subtitle;
-    const badgeEl = $('ts-modal-badge-icon');
-    if (badgeEl) {
-      badgeEl.className = 'ts-modal-icon-badge ' + badgeClass;
-      badgeEl.innerHTML = badgeIcon;
-    }
-    const searchInput = $('ts-modal-search');
-    if (searchInput) searchInput.value = '';
-    const searchClear = $('ts-modal-search-clear');
-    if (searchClear) searchClear.style.display = 'none';
-
-    renderKpiModalTable();
-
-    const modal = $('tank-kpi-modal');
-    if (modal) {
-      modal.style.display = 'flex';
-      setTimeout(() => { if (searchInput) searchInput.focus(); }, 100);
-    }
-  };
-
-  window.closeTankKpiModal = function() {
-    const modal = $('tank-kpi-modal');
-    if (modal) modal.style.display = 'none';
-  };
-
-  function exportTankKpiData(format) {
-    const itemsToExport = kpiModalState.filteredItems && kpiModalState.filteredItems.length ? kpiModalState.filteredItems : kpiModalState.items;
-    if (!itemsToExport || !itemsToExport.length) {
-      if (window.showToast) window.showToast('No records to export.', 'error');
-      return;
-    }
-    const headers = kpiModalState.headers;
-    const rawRows = itemsToExport.map(it => it.raw);
-    const dateStr = getExportDateStr();
-    const cleanTitle = (kpiModalState.title || 'Tank_Data').replace(/[^A-Za-z0-9_]/g, '_');
-    const filename = `BPCL_${cleanTitle}_${dateStr}.${format}`;
-
-    if (format === 'xlsx') {
-      downloadXlsxWorkbook(headers, rawRows, kpiModalState.title || 'Stock Data', filename);
-    } else {
-      downloadCsvBlob(headers, rawRows, filename);
-    }
-
-    if (window.showToast) {
-      window.showToast(`Exported ${itemsToExport.length.toLocaleString()} records as ${format.toUpperCase()}`, 'success');
     }
   }
 
@@ -997,17 +649,6 @@
     if (filterLowStockOnly) {
       rows = rows.filter(isLowStockSite);
     }
-
-    // Sort rows sales-area wise (Sales Area ascending, then RO code / name)
-    rows.sort((a, b) => {
-      const aa = String(a.area || '').trim(), ba = String(b.area || '').trim();
-      const ua = !aa || aa === 'Unmapped', ub = !ba || ba === 'Unmapped';
-      if (ua !== ub) return ua ? 1 : -1;
-      const c = aa.localeCompare(ba, 'en', { sensitivity: 'base' });
-      if (c) return c;
-      const ra = parseInt(String(a.id || '').replace(/\D/g, ''), 10) || 0, rb = parseInt(String(b.id || '').replace(/\D/g, ''), 10) || 0;
-      return ra - rb || String(a.name || '').localeCompare(String(b.name || ''));
-    });
 
     // Dynamically update KPIs matching current filter selection
     updateKPIs(rows);
@@ -1177,13 +818,40 @@
     let morning = t.Morning_Status || t['Morning Status'] || '—';
     let evening = t.Evening_Status || t['Evening Status'] || '—';
     let onlineHrs = t.Online_hours ?? t['Online hours'] ?? t['Online_Hours'];
-    let tableUpdated = t.Table_updated_at || t['Table updated at'] || t['Updated_at'] || '—';
-    let isEbms = p.includes('EBMS') || p.includes('MS');
-    let color = isEbms ? '#22bd42' : (p.includes('HSD') ? '#079fe8' : '#f59e0b');
     let displayProduct = p || (hr ? key(hr._product || hr['Product Name']) : '') || 'FUEL';
+    let isEbms = displayProduct.includes('EBMS') || displayProduct.includes('MS');
+    let color = isEbms ? '#22bd42' : (displayProduct.includes('HSD') ? '#079fe8' : '#f59e0b');
     let gaugePct = current != null ? Math.max(0, Math.min(100, current)) : 0;
 
-    return `<div class="tank" data-tank="${esc(id)}" data-product="${esc(displayProduct)}"><div class="tanktop"><div class="tanktitle">Tank ${esc(id)} <small>(${fmt(capacity, 2)} KL)</small></div><div>${status === 'ONLINE' ? '🔒' : '⚠️'} <span class="tankproduct product-${displayProduct.toLowerCase()}">${esc(displayProduct)}</span></div></div><div class="tankmeta"><span>◈ ${esc(up)} uptime</span><span class="tag">${esc(morning)} / ${esc(evening)}</span></div><div class="gauge" style="--pct:${gaugePct};--gauge:${color}"><span>${current == null ? '—' : fmt(current, 2) + '%'}</span></div><div class="tankstats"><div><div class="statlabel">First reported %</div><div class="statvalue">${first == null ? '—' : fmt(first, 2) + '%'}</div></div><div style="text-align:right"><div class="statlabel">Latest hourly %</div><div class="statvalue">${current == null ? '—' : fmt(current, 2) + '%'}</div></div><div><div class="statlabel">Onboarded tankage</div><div class="statvalue">${fmt(capacity, 2)} KL</div></div><div style="text-align:right"><div class="statlabel">Online hours</div><div class="statvalue">${onlineHrs != null ? fmt(num(onlineHrs)) : '—'} / 24</div></div></div><div class="tankbottom"><div><div class="statlabel">Table updated</div><div class="statvalue">${esc(tableUpdated)}</div></div><div style="text-align:right"><div class="statlabel">Status</div><span class="pill ${status === 'OFFLINE' ? 'off' : status === 'ONLINE' ? '' : 'partial'}">${esc(t.Status || 'Unknown')}</span></div></div></div>`;
+    // Resolve last stock updated date & time from Latest Stock records (Last updated stock.xlsx / Google Sheet)
+    let stockRec = null;
+    let prodKey = key(displayProduct);
+    if (ro && ro.latest && ro.latest.length) {
+      stockRec = ro.latest.find(r => {
+        let rp = key(r['Product Name'] || r._product || '');
+        return rp && prodKey && (rp.includes(prodKey) || prodKey.includes(rp));
+      });
+      if (!stockRec) {
+        stockRec = ro.latest[0];
+      }
+    }
+
+    let stockUpdated = '—';
+    if (stockRec) {
+      let dVal = stockRec.Date ?? stockRec.date ?? stockRec['Stock Date'] ?? stockRec['Reading Date'];
+      let tVal = stockRec.Time ?? stockRec.time ?? stockRec['Stock Time'] ?? stockRec['Reading Time'];
+      if (!dVal && !tVal) {
+        const tsKey = Object.keys(stockRec).find(k => /(last\s*updated|updated\s*(at|on|time)|date\s*time|timestamp)/i.test(k));
+        if (tsKey) dVal = stockRec[tsKey];
+      }
+      stockUpdated = formatStockDateTime(dVal, tVal);
+    }
+    if (stockUpdated === '—') {
+      let alt = t['Last stock updated'] || t['Last updated'] || t.Table_updated_at || t['Table updated at'] || t['Updated_at'];
+      if (alt) stockUpdated = formatStockDateTime(alt, null);
+    }
+
+    return `<div class="tank" data-tank="${esc(id)}" data-product="${esc(displayProduct)}"><div class="tanktop"><div class="tanktitle">Tank ${esc(id)} <small>(${fmt(capacity, 2)} KL)</small></div><div>${status === 'ONLINE' ? '🔒' : '⚠️'} <span class="tankproduct product-${displayProduct.toLowerCase()}">${esc(displayProduct)}</span></div></div><div class="tankmeta"><span>◈ ${esc(up)} uptime</span><span class="tag">${esc(morning)} / ${esc(evening)}</span></div><div class="gauge" style="--pct:${gaugePct};--gauge:${color}"><span>${current == null ? '—' : fmt(current, 2) + '%'}</span></div><div class="tankstats"><div><div class="statlabel">First reported %</div><div class="statvalue">${first == null ? '—' : fmt(first, 2) + '%'}</div></div><div style="text-align:right"><div class="statlabel">Latest hourly %</div><div class="statvalue">${current == null ? '—' : fmt(current, 2) + '%'}</div></div><div><div class="statlabel">Onboarded tankage</div><div class="statvalue">${fmt(capacity, 2)} KL</div></div><div style="text-align:right"><div class="statlabel">Online hours</div><div class="statvalue">${onlineHrs != null ? fmt(num(onlineHrs)) : '—'} / 24</div></div></div><div class="tankbottom"><div><div class="statlabel" title="Last stock updated date and time">Stock updated</div><div class="statvalue">${esc(stockUpdated)}</div></div><div style="text-align:right"><div class="statlabel">Status</div><span class="pill ${status === 'OFFLINE' ? 'off' : status === 'ONLINE' ? '' : 'partial'}">${esc(t.Status || 'Unknown')}</span></div></div></div>`;
   }
 
   function showHourly(roId, tankId, product) {
@@ -1475,6 +1143,251 @@
     updateDependentFilters();
     drawROTable();
   }
+
+  // ---------------------------------------------------------------------------
+  // KPI card → popup list of the records behind the number, with download
+  // ---------------------------------------------------------------------------
+  const roStatus = r => r.offline === 0 && r.online > 0 ? 'Online' : (r.online === 0 ? 'Offline' : 'Partial');
+  const tankId = t => String(t._tank ?? t['Local tank id'] ?? t['Tank ID'] ?? '').trim().replace(/\.0+$/, '');
+  const tankProd = t => key(t.Product_Name || t['Product Name'] || t._product || '') || '—';
+  const tankCap = t => num(t['On-Boarded Tankage (KL)'] ?? t['On-boarded Tankage'] ?? t.Tankage);
+  const tankSt = t => { const k = key(t.Status); return k === 'ONLINE' ? 'Online' : k === 'OFFLINE' ? 'Offline' : (t.Status ? String(t.Status) : '—'); };
+  const recTime = rec => {
+    let dVal = rec.Date ?? rec.date ?? rec['Stock Date'] ?? rec['Reading Date'];
+    let tVal = rec.Time ?? rec.time ?? rec['Stock Time'] ?? rec['Reading Time'];
+    if (!dVal && !tVal) {
+      const k = Object.keys(rec).find(c => /(last\s*updated|updated\s*(at|on|time)|date\s*time|timestamp|reading\s*time|^date$|^time$)/i.test(c));
+      if (k) dVal = rec[k];
+    }
+    const formatted = formatStockDateTime(dVal, tVal);
+    return formatted !== '—' ? formatted : '';
+  };
+
+  function kpiDataset(id) {
+    const rows = kpiRows || [];
+    const roCols = ['RO ID', 'Retail Outlet', 'Territory', 'Sales Area', 'RA Vendor'];
+    const ro = r => [r.id, r.name, r.territory, r.area, r.vendor];
+    if (id === 'outlets') {
+      return {
+        title: 'Retail Outlets', tone: 'navy',
+        cols: roCols.concat(['EBMS Stock (KL)', 'HSD Stock (KL)', 'Total Stock (KL)', 'Tanks Online', 'Tanks', 'Status']),
+        num: [5, 6, 7, 8, 9],
+        rows: rows.map(r => ro(r).concat([r.ebms, r.hsd, r.total, r.online, r.tanks.length, roStatus(r)]))
+      };
+    }
+    if (id === 'tanks' || id === 'online' || id === 'offline') {
+      const want = id === 'online' ? 'Online' : id === 'offline' ? 'Offline' : null;
+      const out = [];
+      rows.forEach(r => r.tanks.forEach(t => {
+        const st = tankSt(t);
+        if (want && st !== want) return;
+        out.push(ro(r).concat([tankId(t) || '—', tankProd(t), tankCap(t), st]));
+      }));
+      out.sort((a, b) => String(a[3]).localeCompare(String(b[3])) || (parseInt(a[0], 10) - parseInt(b[0], 10)) || (num(a[5]) || 0) - (num(b[5]) || 0));
+      return {
+        title: id === 'online' ? 'Online Tanks' : id === 'offline' ? 'Offline Tanks' : 'Onboarded Tanks',
+        tone: id === 'online' ? 'green' : id === 'offline' ? 'red' : 'blue',
+        cols: roCols.concat(['Tank ID', 'Product', 'Tankage (KL)', 'Status']),
+        num: [7], rows: out
+      };
+    }
+    // latest stock records (product level)
+    const out = [];
+    let hasTime = false;
+    rows.forEach(r => (r.latest || []).forEach(rec => {
+      const stock = num(rec.Stock), cap = num(rec['On-boarded Tankage'] ?? rec['On-Boarded Tankage'] ?? rec['On-Boarded Tankage (KL)']);
+      const t = recTime(rec); if (t) hasTime = true;
+      out.push(ro(r).concat([key(rec['Product Name'] || rec._product || '') || '—', stock, cap, (stock != null && cap) ? +(stock / cap * 100).toFixed(1) : null, t]));
+    }));
+    out.sort((a, b) => (a[8] ?? 999) - (b[8] ?? 999));   // lowest stock % first
+    const cols = roCols.concat(['Product', 'Stock (KL)', 'Tankage (KL)', 'Stock %']);
+    return {
+      title: 'Latest Stock Records', tone: 'yellow',
+      cols: hasTime ? cols.concat(['Last Updated']) : cols,
+      num: [6, 7, 8], pctCol: 8,
+      rows: hasTime ? out : out.map(x => x.slice(0, 9))
+    };
+  }
+
+  let kpiPop = null, kpiCur = null;
+
+  function ensureKpiPop() {
+    if (kpiPop) return kpiPop;
+    kpiPop = document.createElement('div');
+    kpiPop.className = 'ts-kpop-back';
+    kpiPop.hidden = true;
+    kpiPop.innerHTML = `
+      <div class="ts-kpop" role="dialog" aria-modal="true" aria-labelledby="ts-kpop-title">
+        <div class="ts-kpop-head">
+          <div><h3 id="ts-kpop-title"></h3><div class="ts-kpop-sub" id="ts-kpop-sub"></div></div>
+          <button type="button" class="ts-kpop-x" aria-label="Close">✕</button>
+        </div>
+        <div class="ts-kpop-tools">
+          <label class="ts-kpop-search"><span class="sr-only">Search this list</span>
+            <input type="search" id="ts-kpop-q" placeholder="Search RO ID, outlet, sales area, product…" autocomplete="off">
+          </label>
+          <div class="ts-kpop-dl">
+            <button type="button" class="ts-kpop-btn" data-dl="xlsx">Download Excel</button>
+            <button type="button" class="ts-kpop-btn ts-kpop-btn2" data-dl="csv">CSV</button>
+          </div>
+        </div>
+        <div class="ts-kpop-table"><table><thead></thead><tbody></tbody></table></div>
+        <div class="ts-kpop-foot" id="ts-kpop-foot"></div>
+      </div>`;
+    document.body.appendChild(kpiPop);
+    const close = () => { kpiPop.hidden = true; document.body.classList.remove('ts-kpop-open'); if (kpiPop._from) kpiPop._from.focus(); };
+    kpiPop.addEventListener('click', e => {
+      if (e.target === kpiPop || e.target.closest('.ts-kpop-x')) close();
+      const d = e.target.closest('[data-dl]');
+      if (d) downloadKpi(d.dataset.dl);
+      const tr = e.target.closest('tr[data-ro]');
+      if (tr) { close(); window.openRO && window.openRO(tr.dataset.ro); }
+    });
+    document.addEventListener('keydown', e => { if (e.key === 'Escape' && !kpiPop.hidden) close(); });
+    kpiPop.querySelector('#ts-kpop-q').addEventListener('input', () => drawKpiRows());
+    return kpiPop;
+  }
+
+  function filteredKpiRows() {
+    const q = key(kpiPop.querySelector('#ts-kpop-q').value || '');
+    if (!q) return kpiCur.rows;
+    return kpiCur.rows.filter(r => r.some(v => key(v == null ? '' : v).includes(q)));
+  }
+
+  function cellHtml(v, i) {
+    const d = kpiCur;
+    if (d.num.includes(i)) {
+      if (v == null || v === '') return '<td class="num">—</td>';
+      const n = Number(v);
+      const txt = i === d.pctCol ? fmt(n, 1) + '%' : (/\(KL\)/.test(d.cols[i]) ? fmt(n, 2) : fmt(n));
+      const low = i === d.pctCol && n <= 10 ? ' ts-kpop-low' : '';
+      return `<td class="num${low}">${txt}</td>`;
+    }
+    const s = String(v ?? '');
+    if (/^(Online|Offline|Partial)$/.test(s)) return `<td><span class="pill ${s === 'Offline' ? 'off' : s === 'Partial' ? 'partial' : ''}">${s}</span></td>`;
+    return `<td title="${esc(s)}">${esc(s) || '—'}</td>`;
+  }
+
+  function drawKpiRows() {
+    const list = filteredKpiRows();
+    const MAX = 1500;
+    kpiPop.querySelector('tbody').innerHTML = list.length
+      ? list.slice(0, MAX).map(r => `<tr data-ro="${esc(r[0])}" title="Open ${esc(r[1])}">${r.map(cellHtml).join('')}</tr>`).join('')
+      : `<tr><td colspan="${kpiCur.cols.length}" class="ts-kpop-none">No matching records</td></tr>`;
+    kpiPop.querySelector('#ts-kpop-foot').textContent =
+      `${list.length.toLocaleString('en-IN')} of ${kpiCur.rows.length.toLocaleString('en-IN')} records` +
+      (list.length > MAX ? ` · showing first ${MAX.toLocaleString('en-IN')} — download for the full list` : '') +
+      ' · click a row to open the outlet';
+  }
+
+  function openKpiList(id) {
+    ensureKpiPop();
+    kpiCur = kpiDataset(id);
+    kpiCur.id = id;
+    kpiPop._from = document.activeElement;
+    const pop = kpiPop.querySelector('.ts-kpop');
+    pop.className = 'ts-kpop ts-kpop-' + kpiCur.tone;
+    kpiPop.querySelector('#ts-kpop-title').textContent = `${kpiCur.title} — ${kpiCur.rows.length.toLocaleString('en-IN')}`;
+    const terr = window.GlobalScope && GlobalScope.active() ? GlobalScope.get().join(', ') : 'All territories';
+    kpiPop.querySelector('#ts-kpop-sub').textContent = `${terr} · current filters applied`;
+    kpiPop.querySelector('thead').innerHTML = '<tr>' + kpiCur.cols.map((c, i) => `<th class="${kpiCur.num.includes(i) ? 'num' : ''}">${esc(c)}</th>`).join('') + '</tr>';
+    kpiPop.querySelector('#ts-kpop-q').value = '';
+    drawKpiRows();
+    kpiPop.hidden = false;
+    document.body.classList.add('ts-kpop-open');
+    setTimeout(() => kpiPop.querySelector('.ts-kpop-x').focus(), 30);
+  }
+
+  function downloadKpi(kind) {
+    if (!kpiCur) return;
+    const list = filteredKpiRows();
+    if (!list.length) { window.showToast && showToast('Nothing to download', 'error'); return; }
+    const stamp = new Date();
+    const pad = n => String(n).padStart(2, '0');
+    const base = `Tank_Stock_${kpiCur.title.replace(/\s+/g, '_')}_${stamp.getFullYear()}-${pad(stamp.getMonth() + 1)}-${pad(stamp.getDate())}_${pad(stamp.getHours())}${pad(stamp.getMinutes())}`;
+    const aoa = [kpiCur.cols].concat(list.map(r => r.map(v => v == null ? '' : v)));
+    if (kind === 'xlsx' && window.XLSX) {
+      const ws = XLSX.utils.aoa_to_sheet(aoa);
+      ws['!cols'] = kpiCur.cols.map((c, i) => ({ wch: Math.min(40, Math.max(c.length + 2, ...list.slice(0, 200).map(r => String(r[i] ?? '').length + 1))) }));
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, kpiCur.title.slice(0, 31));
+      XLSX.writeFile(wb, base + '.xlsx');
+    } else {
+      const csv = aoa.map(r => r.map(v => '"' + String(v).replace(/"/g, '""') + '"').join(',')).join('\r\n');
+      const blob = new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8;' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob); a.download = base + '.csv'; a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    }
+  }
+  window.openTankKpiList = openKpiList;
+
+  // ---------------------------------------------------------------------------
+  // Export the Retail Outlet Stock Summary table (all filtered rows, every page)
+  // ---------------------------------------------------------------------------
+  function exportStockTable(kind) {
+    const rows = kpiRows || [];
+    if (!rows.length) { window.showToast && showToast('No outlets to export', 'error'); return; }
+    const cols = ['RO ID', 'Retail Outlet', 'Territory', 'Sales Area', 'RA Vendor', 'State',
+      'EBMS Stock (KL)', 'EBMS Tankage (KL)', 'HSD Stock (KL)', 'HSD Tankage (KL)', 'Total Stock (KL)', 'Total Tankage (KL)', 'Stock %',
+      'Tanks Online', 'Tanks', 'Status', 'Low Stock (≤10%)'];
+    const r2 = v => v == null || !isFinite(v) ? '' : Math.round(v * 100) / 100;
+    // product tankage straight from the records (latest stock rows, else onboarded tanks)
+    const prodCap = (r, p) => {
+      const match = x => { const k = key(x || ''); return p === 'EBMS' ? k.includes('EBMS') : k === 'HSD' || k.includes('HSD'); };
+      const fromLatest = (r.latest || []).filter(x => match(x['Product Name'] || x._product))
+        .reduce((s2, x) => s2 + (num(x['On-boarded Tankage'] ?? x['On-Boarded Tankage'] ?? x['On-Boarded Tankage (KL)']) || 0), 0);
+      if (fromLatest) return fromLatest;
+      return (r.tanks || []).filter(t => match(t.Product_Name || t['Product Name'] || t._product))
+        .reduce((s2, t) => s2 + (tankCap(t) || 0), 0);
+    };
+    const aoa = [cols].concat(rows.map(r => [
+      r.id, r.name, r.territory, r.area, r.vendor, r.state,
+      r2(r.ebms), r2(prodCap(r, 'EBMS')), r2(r.hsd), r2(prodCap(r, 'HSD')), r2(r.total), r2(r.capacity),
+      r.capacity ? Math.round(r.total / r.capacity * 1000) / 10 : '',
+      r.online, r.tanks.length, roStatus(r), isLowStockSite(r) ? 'Yes' : 'No'
+    ]));
+    const d = new Date(), pad = n => String(n).padStart(2, '0');
+    const scope = filterLowStockOnly ? 'Low_Stock' : 'All_Outlets';
+    const base = `RO_Stock_Summary_${scope}_${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}`;
+    if (kind === 'xlsx' && window.XLSX) {
+      const ws = XLSX.utils.aoa_to_sheet(aoa);
+      ws['!cols'] = cols.map((c, i) => ({ wch: Math.min(42, Math.max(c.length + 2, ...aoa.slice(1, 300).map(r => String(r[i] ?? '').length + 1))) }));
+      ws['!autofilter'] = { ref: XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: aoa.length - 1, c: cols.length - 1 } }) };
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'RO Stock Summary');
+      XLSX.writeFile(wb, base + '.xlsx');
+    } else {
+      const csv = aoa.map(r => r.map(v => '"' + String(v ?? '').replace(/"/g, '""') + '"').join(',')).join('\r\n');
+      const blob = new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8;' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob); a.download = base + '.csv'; a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    }
+    window.showToast && showToast(`Exported ${rows.length.toLocaleString('en-IN')} outlets`, 'success');
+  }
+
+  function bindStockExport() {
+    const btn = $('tsExportBtn'), menu = $('tsExportMenu');
+    if (!btn || !menu || btn.dataset.bound) return;
+    btn.dataset.bound = '1';
+    const close = () => { menu.hidden = true; btn.setAttribute('aria-expanded', 'false'); };
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      const open = menu.hidden;
+      menu.hidden = !open; btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+      if (open) menu.querySelector('button').focus();
+    });
+    menu.addEventListener('click', e => {
+      const b = e.target.closest('[data-ts-export]');
+      if (!b) return;
+      close(); exportStockTable(b.dataset.tsExport);
+    });
+    document.addEventListener('click', e => { if (!menu.hidden && !e.target.closest('.ts-export')) close(); });
+    document.addEventListener('keydown', e => { if (e.key === 'Escape' && !menu.hidden) { close(); btn.focus(); } });
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bindStockExport); else bindStockExport();
+  window.exportTankStockTable = exportStockTable;
 
   /**
    * Lowest-stock outlets for the Dashboard chart.
