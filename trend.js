@@ -51,10 +51,21 @@ const DB = {
   },
 
   // In-memory copy of the history list: several menus read it, so read IndexedDB once
-  // and reuse it until something is saved or deleted.
+  // and reuse briefly, then auto-release on idle so mobile browsers don't run out of RAM.
   _cache: null,
   _cachePromise: null,
-  invalidate() { this._cache = null; this._cachePromise = null; },
+  _cacheTimer: null,
+  _metaCache: null,
+  invalidate() {
+    this._cache = null;
+    this._cachePromise = null;
+    this._metaCache = null;
+    if (this._cacheTimer) { clearTimeout(this._cacheTimer); this._cacheTimer = null; }
+  },
+  _scheduleEvict() {
+    if (this._cacheTimer) clearTimeout(this._cacheTimer);
+    this._cacheTimer = setTimeout(() => { this._cache = null; this._cacheTimer = null; }, 45000);
+  },
 
   saveRecord(record) {
     this.invalidate();
@@ -68,11 +79,158 @@ const DB = {
     });
   },
 
+  saveRecordsBatch(records) {
+    if (!records || !records.length) return Promise.resolve(0);
+    this.invalidate();
+    return new Promise((resolve, reject) => {
+      if (!this.db) return reject(new Error("Database not open"));
+      const tx = this.db.transaction('history', 'readwrite');
+      const store = tx.objectStore('history');
+      for (let i = 0; i < records.length; i++) store.put(records[i]);
+      tx.oncomplete = () => resolve(records.length);
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error('Batch write aborted'));
+    });
+  },
+
+  getRecordsByDate(dateStr) {
+    if (this._cache) {
+      return Promise.resolve(this._cache.filter(r => r && r.date === dateStr));
+    }
+    return new Promise((resolve, reject) => {
+      if (!this.db || !dateStr) return resolve([]);
+      const tx = this.db.transaction('history', 'readonly');
+      const index = tx.objectStore('history').index('date');
+      const req = index.openCursor(IDBKeyRange.only(String(dateStr)));
+      const list = [];
+      req.onsuccess = e => {
+        const cursor = e.target.result;
+        if (cursor) {
+          const v = cursor.value;
+          if (v && v.fileBlob && typeof v.fileBlob.size === 'number') {
+            v.fileBlob = { size: v.fileBlob.size, type: v.fileBlob.type || '' };
+          }
+          if (v) list.push(v);
+          cursor.continue();
+        } else {
+          resolve(list);
+        }
+      };
+      req.onerror = () => reject(req.error);
+    });
+  },
+
+  getRecord(id) {
+    if (this._cache) {
+      const hit = this._cache.find(r => r && r.id === id);
+      if (hit && (!hit.fileBlob || hit.fileBlob instanceof Blob)) return Promise.resolve(hit);
+    }
+    return new Promise((resolve, reject) => {
+      if (!this.db) return resolve(null);
+      const tx = this.db.transaction('history', 'readonly');
+      const req = tx.objectStore('history').get(id);
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => reject(req.error);
+    });
+  },
+
+  getAllIds() {
+    if (this._cache) return Promise.resolve(this._cache.map(r => r.id));
+    if (this._metaCache) return Promise.resolve(this._metaCache.map(r => r.id));
+    return new Promise((resolve, reject) => {
+      if (!this.db) return resolve([]);
+      const tx = this.db.transaction('history', 'readonly');
+      const store = tx.objectStore('history');
+      if (store.getAllKeys) {
+        const req = store.getAllKeys();
+        req.onsuccess = () => resolve(req.result || []);
+        req.onerror = () => reject(req.error);
+      } else {
+        const ids = [];
+        const req = store.openKeyCursor();
+        req.onsuccess = e => {
+          const c = e.target.result;
+          if (c) { ids.push(c.key); c.continue(); } else resolve(ids);
+        };
+        req.onerror = () => reject(req.error);
+      }
+    });
+  },
+
+  getAllMeta() {
+    if (this._metaCache) return Promise.resolve(this._metaCache.slice());
+    if (this._cache) {
+      const meta = this._cache.map(r => ({
+        id: r.id, timestamp: r.timestamp, date: r.date, time: r.time,
+        filename: r.filename, metrics: r.metrics, dataAt: r.dataAt || null,
+        cloud: !!r.cloud, src: r.src || ''
+      }));
+      this._metaCache = meta;
+      return Promise.resolve(meta.slice());
+    }
+    return new Promise((resolve, reject) => {
+      if (!this.db) return resolve([]);
+      const tx = this.db.transaction('history', 'readonly');
+      const index = tx.objectStore('history').index('timestamp');
+      const req = index.openCursor(null, 'prev');
+      const list = [];
+      req.onsuccess = e => {
+        const cursor = e.target.result;
+        if (cursor) {
+          const v = cursor.value;
+          if (v) {
+            list.push({
+              id: v.id, timestamp: v.timestamp, date: v.date, time: v.time,
+              filename: v.filename, metrics: v.metrics, dataAt: v.dataAt || null,
+              cloud: !!v.cloud, src: v.src || ''
+            });
+          }
+          cursor.continue();
+        } else {
+          this._metaCache = list;
+          resolve(list.slice());
+        }
+      };
+      req.onerror = () => reject(req.error);
+    });
+  },
+
+  forEachRecord(fn) {
+    if (this._cache) {
+      for (let i = 0; i < this._cache.length; i++) fn(this._cache[i]);
+      return Promise.resolve();
+    }
+    return new Promise((resolve, reject) => {
+      if (!this.db) return resolve();
+      const tx = this.db.transaction('history', 'readonly');
+      const index = tx.objectStore('history').index('timestamp');
+      const req = index.openCursor(null, 'prev');
+      req.onsuccess = e => {
+        const cursor = e.target.result;
+        if (cursor) {
+          const v = cursor.value;
+          if (v && v.fileBlob && typeof v.fileBlob.size === 'number') {
+            v.fileBlob = { size: v.fileBlob.size, type: v.fileBlob.type || '' };
+          }
+          fn(v);
+          cursor.continue();
+        } else {
+          resolve();
+        }
+      };
+      req.onerror = () => reject(req.error);
+    });
+  },
+
   getAllRecords() {
-    if (this._cache) return Promise.resolve(this._cache.slice());
+    if (this._cache) { this._scheduleEvict(); return Promise.resolve(this._cache.slice()); }
     if (this._cachePromise) return this._cachePromise.then(list => list.slice());
-    const p = this._readAll().then(list => { this._cache = list; this._cachePromise = null; return list; },
-      err => { this._cachePromise = null; throw err; });
+    const p = this._readAll().then(list => {
+      this._cache = list;
+      this._cachePromise = null;
+      this._scheduleEvict();
+      return list;
+    }, err => { this._cachePromise = null; throw err; });
     this._cachePromise = p;
     return p.then(list => list.slice());
   },
@@ -100,7 +258,12 @@ const DB = {
       req.onsuccess = (e) => {
         const cursor = e.target.result;
         if (cursor) {
-          list.push(cursor.value);
+          const v = cursor.value;
+          // Strip multi-MB spreadsheet Blobs from RAM cache (downloadHistoricalFile reads single record via store.get)
+          if (v && v.fileBlob && typeof v.fileBlob.size === 'number') {
+            v.fileBlob = { size: v.fileBlob.size, type: v.fileBlob.type || '' };
+          }
+          list.push(v);
           cursor.continue();
         } else {
           resolve(list);
@@ -122,6 +285,7 @@ const DB = {
     });
   }
 };
+window.DB = DB;
 
 // Local Folder Archiving Setup
 let archiveDirectoryHandle = null;
@@ -242,15 +406,15 @@ document.getElementById('btn-confirm-upload-save').addEventListener('click', asy
   const reader = new FileReader();
   reader.onload = async (e) => {
     try {
-      // Read the workbook in the background (no page freeze)
-      const book = await WorkbookReader.read(e.target.result);
+      // Read Stage 1 off the main thread; defer heavy Tank Stock sheets until Tank Stock tab is opened
+      const book = await WorkbookReader.read(e.target.result, { sheetsMode: 'stage1' });
       const mapAoa = book.byKind('mapping');
       if (mapAoa) parseMappingsFromSheet(mapAoa);
       const rawDataSheetName = pickUptimeSheet(book);
       const parsedData = rawDataSheetName ? book.rows[rawDataSheetName] : [];
-      // A workbook that also carries the tank sheets feeds RO-Wise Tank Stock too
-      if (window.TankStock && (book.byKind('tank_latest') || book.byKind('tank_hourly'))) {
-        window.TankStock.ingestSheets({ latest: book.byKind('tank_latest'), hourly: book.byKind('tank_hourly'), onboarded: book.byKind('tank_onboarded') });
+      const hasTankSheets = book.sheets.some(s => s.kind && s.kind.indexOf('tank_') === 0);
+      if (window.TankStock && window.TankStock.setDeferredSource) {
+        window.TankStock.setDeferredSource({ kind: 'file', file: file, fp: null, found: hasTankSheets, at: Date.now() });
       }
       
       if (parsedData.length < 3) {
@@ -587,12 +751,13 @@ async function loadUploadHistory() {
     await DB.open();
   }
   
-  let records = await DB.getAllRecords();
+  const scoped = !!(window.GlobalScope && GlobalScope.active());
+  let records = scoped ? await DB.getAllRecords() : await DB.getAllMeta();
   
   // Seed if empty
   if (records.length === 0) {
     await seedMockHistory();
-    records = await DB.getAllRecords();
+    records = scoped ? await DB.getAllRecords() : await DB.getAllMeta();
   }
   
   records = scopeTrendRecords(records);
@@ -627,7 +792,8 @@ window.setTrendDatePreset = async function(preset) {
     return;
   }
   
-  let records = await DB.getAllRecords();
+  const scoped = !!(window.GlobalScope && GlobalScope.active());
+  let records = scoped ? await DB.getAllRecords() : await DB.getAllMeta();
   records = scopeTrendRecords(records);
   const dates = records.map(r => r.date).filter(Boolean).sort();
   
@@ -721,7 +887,8 @@ function formatDateShort(dateStr) {
 window.renderHistoryAndCharts = async function(recordsList) {
   let records = recordsList;
   if (!records) {
-    records = await DB.getAllRecords();
+    const scoped = !!(window.GlobalScope && GlobalScope.active());
+    records = scoped ? await DB.getAllRecords() : await DB.getAllMeta();
   }
   records = scopeTrendRecords(records);
   
